@@ -4,7 +4,12 @@ target/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
-### STS ###
+# Ignore application.context
+src/main/resources/
+src/test/resources/
+
+
+### STS ###git 
 .apt_generated
 .classpath
 .factorypath

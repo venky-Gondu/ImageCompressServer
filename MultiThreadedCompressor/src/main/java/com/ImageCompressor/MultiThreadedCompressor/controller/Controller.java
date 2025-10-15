@@ -2,10 +2,9 @@ package com.ImageCompressor.MultiThreadedCompressor.controller;
 
 import java.util.Map;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpStatusCode;
+
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CrossOrigin;
@@ -20,6 +19,7 @@ import org.springframework.web.multipart.MultipartFile;
 import com.ImageCompressor.MultiThreadedCompressor.Service.CompressorService;
 import com.ImageCompressor.MultiThreadedCompressor.Service.CustomException;
 import com.ImageCompressor.MultiThreadedCompressor.Service.ImageRetriver;
+import com.ImageCompressor.MultiThreadedCompressor.Service.RetrievalResult;
 import com.ImageCompressor.MultiThreadedCompressor.utility.imagestorage;
 
 
@@ -28,58 +28,73 @@ import com.ImageCompressor.MultiThreadedCompressor.utility.imagestorage;
 @RequestMapping("/")
 public class Controller {
 
-    private CompressorService imageService;
-    private imagestorage store;
-    @Autowired
-    private ImageRetriver retriver;
+    private final CompressorService imageService;
+    private final imagestorage store;
+    private final ImageRetriver retriver;
 
-    public Controller(CompressorService imageService,imagestorage store){
-        this.imageService=imageService;
-        this.store=store;
+    public Controller(CompressorService imageService, imagestorage store, ImageRetriver retriver) {
+        this.imageService = imageService;
+        this.store = store;
+        this.retriver = retriver;
     }
 
-
-    @GetMapping("Home")
-    public String Home(){
-        return "Welcome to ImageCompressor Website UploadImage to get COmpressed Fomrat of Image";
+    @GetMapping("home")
+    public String home() {
+        return "Welcome to ImageCompressor Website. Upload an image to get a compressed version.";
     }
+
     @PostMapping("compress")
-    public ResponseEntity<Map<String,String> >compressImage(@RequestParam("file") MultipartFile file,
-                @RequestParam(value = "quality", defaultValue = "0.5") float quality){
-       
-        try{
-             byte[] compressed= imageService.compressImage(file.getInputStream(),quality);
-             String token=store.save(compressed);
+    public ResponseEntity<Map<String, String>> compressImage(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "quality", defaultValue = "0.5") float quality) {
 
+        try {
+            // 1. Generate token + mark as PROCESSING
+            String token = store.saveProcessing();
+
+            // 2. Schedule async compression
+            imageService.scheduleCompression(file.getInputStream(), quality, token);
+
+            // 3. Return token immediately
             String downloadUrl = "/download/" + token;
+            return ResponseEntity.accepted().body(Map.of("downloadUrl", downloadUrl));
 
-            return ResponseEntity.ok(Map.of("downloadUrl", downloadUrl));
-            //  return ResponseEntity.ok()
-            //     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"compressed.jpg\"")
-            //     .contentType(MediaType.IMAGE_JPEG)
-            //     .body(compressed);
-       } catch (CustomException e) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", e.getMessage()));
-    } catch (Exception e) {
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", "Unexpected error"));
-    }
-
+        } catch (CustomException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "Unexpected error"));
+        }
     }
 
     @GetMapping("/download/{token}")
-    public ResponseEntity<byte[]> download(@PathVariable String token){
+public ResponseEntity<?> download(@PathVariable String token) {
+    RetrievalResult result = retriver.retrieve(token);  // now using standalone class
 
-        byte[] image=retriver.retiver(token);
+    switch (result.getStatus()) {
+        case NOT_FOUND:
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Image not found"));
 
-         if (image == null) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
-        }
+        case PROCESSING:
+            return ResponseEntity.status(HttpStatus.ACCEPTED)
+                    .body(Map.of("status", "Image is still processing, try again later"));
 
-        return ResponseEntity.ok()
-            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"compressed.jpg\"")
-            .contentType(MediaType.IMAGE_JPEG)
-            .body(image);  
+        case FAILED:
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "Image compression failed"));
 
+        case DONE:
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"compressed.jpg\"")
+                    .contentType(MediaType.IMAGE_JPEG)
+                    .body(result.getData());
+
+        default:
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "Unexpected error"));
     }
-    
+}
+
+
 }
